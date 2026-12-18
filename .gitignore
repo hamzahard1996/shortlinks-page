@@ -1,0 +1,4 @@
+loadtest/users.json
+node_modules/
+*.dump
+*.dump.gpg

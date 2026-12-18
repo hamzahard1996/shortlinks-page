@@ -1,0 +1,65 @@
+# Daily encrypted backup of the mol-lqahwa database.
+# The Supabase Free plan has no downloadable backups, so this fills the gap.
+#
+# Repository secrets needed (Settings > Secrets and variables > Actions):
+#   SUPABASE_DB_URL     Session pooler connection string (port 5432), from
+#                       Supabase > Connect > Session pooler. GitHub runners have no IPv6,
+#                       so the direct db.<ref>.supabase.co host will not work.
+#   BACKUP_PASSPHRASE   Long random passphrase. Keep a copy outside GitHub: without it
+#                       the backups cannot be opened.
+#
+# This repository is PUBLIC: the dump is encrypted before upload, never stored in clear.
+name: db-backup
+
+on:
+  schedule:
+    - cron: '43 2 * * *'   # every day 02:43 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Skip when secrets are missing
+        id: guard
+        env:
+          DB: ${{ secrets.SUPABASE_DB_URL }}
+          PASS: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          if [ -z "$DB" ] || [ -z "$PASS" ]; then echo "Secrets not set, skipping."; echo "go=no" >> "$GITHUB_OUTPUT"; else echo "go=yes" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Install pg_dump 17
+        if: steps.guard.outputs.go == 'yes'
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update -q && sudo apt-get install -yq postgresql-client-17
+
+      - name: Dump and encrypt
+        if: steps.guard.outputs.go == 'yes'
+        env:
+          DB: ${{ secrets.SUPABASE_DB_URL }}
+          PASS: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          f="mol-lqahwa-$(date -u +%F).dump"
+          # public, private and auth: app data, counters and the users it belongs to
+          /usr/lib/postgresql/17/bin/pg_dump "$DB" -Fc --no-owner --no-privileges \
+            -n public -n private -n auth -f "$f"
+          gpg --batch --yes --pinentry-mode loopback --passphrase "$PASS" \
+            --symmetric --cipher-algo AES256 -o "$f.gpg" "$f"
+          rm -f "$f"
+          ls -lh "$f.gpg"
+
+      - name: Keep 14 days
+        if: steps.guard.outputs.go == 'yes'
+        uses: actions/upload-artifact@v4
+        with:
+          name: db-backup
+          path: '*.dump.gpg'
+          retention-days: 14
