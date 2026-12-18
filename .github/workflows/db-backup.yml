@@ -24,16 +24,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Skip when secrets are missing
-        id: guard
+      - name: Check secrets
         env:
           DB: ${{ secrets.SUPABASE_DB_URL }}
           PASS: ${{ secrets.BACKUP_PASSPHRASE }}
         run: |
-          if [ -z "$DB" ] || [ -z "$PASS" ]; then echo "Secrets not set, skipping."; echo "go=no" >> "$GITHUB_OUTPUT"; else echo "go=yes" >> "$GITHUB_OUTPUT"; fi
+          # Fail loudly: a "green" run with no backup is worse than a red one.
+          missing=0
+          [ -n "$DB" ]   || { echo "::error::Repository secret SUPABASE_DB_URL is missing (Settings > Secrets and variables > Actions > Secrets)"; missing=1; }
+          [ -n "$PASS" ] || { echo "::error::Repository secret BACKUP_PASSPHRASE is missing (Settings > Secrets and variables > Actions > Secrets)"; missing=1; }
+          exit $missing
 
       - name: Install pg_dump 17
-        if: steps.guard.outputs.go == 'yes'
         run: |
           sudo install -d /usr/share/postgresql-common/pgdg
           sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
@@ -41,7 +43,6 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -yq postgresql-client-17
 
       - name: Dump and encrypt
-        if: steps.guard.outputs.go == 'yes'
         env:
           DB: ${{ secrets.SUPABASE_DB_URL }}
           PASS: ${{ secrets.BACKUP_PASSPHRASE }}
@@ -57,7 +58,6 @@ jobs:
           ls -lh "$f.gpg"
 
       - name: Keep 14 days
-        if: steps.guard.outputs.go == 'yes'
         uses: actions/upload-artifact@v4
         with:
           name: db-backup
